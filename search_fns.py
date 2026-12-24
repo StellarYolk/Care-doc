@@ -28,6 +28,32 @@ class BM25:
 def dense_search(question, index=INDEX, k=3):
     q = embed_query(question)
     ranked = sorted(index, key=lambda c: cosine(q, c["vec"]), reverse=True)
-    return [(round(cosine()))]
+    
+    return [(round(cosine(q, c["vec"]), 3), c) for c in ranked[:k]]
 
 BM25_INDEX = BM25(INDEX)
+
+def rrf(*ranked_list, k=60):
+    fused = {}
+    for ranked in ranked_list:
+        for rank, (_, c) in enumerate(ranked, start=1):
+            fused.setdefault(c['id'], [0.0, c])[0] += 1/(k+rank)
+    
+    return sorted(((round(s, 4), c) for s, c in fused.values()), key=lambda x: x[0], reverse=True)
+
+def hybrid_search(question, k=3, candidates=10) -> tuple[float, dict]:
+    return rrf (dense_search(question, k=candidates), BM25_INDEX.search(question, k=candidates))[:k]
+
+def rerank_score(question, chunk_text) -> float:
+    q, c = tokenize(question), tokenize(chunk_text)
+    if not q : return 0.0
+    coverage = sum(1 for w in set(q) if w in c) / len(set(q))
+    c_text = " ".join(c)
+    bigrams = [f"{a} {b}" for a, b in zip(q, q[1:])]
+    phase = sum(1 for bg in bigrams if bg in c_text) / max(len(bigrams), 1)
+    return round(0.8 * coverage + 0.2 * phase, 3)   # phase refers to the bigram matching score, hence giving some notion of semantic matching
+
+def search(question, k=3, shortlist=8):
+    candidates = hybrid_search(question, k=shortlist)
+    rescored = [(rerank_score(question, c["text"]), c) for _, c in candidates]
+    return sorted(rescored, key=lambda x: x[0], reverse=True)[:k]
