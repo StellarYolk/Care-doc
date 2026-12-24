@@ -19,7 +19,7 @@ class BM25:
             s = 0.0
             for w in tokenize(question):
                 if w in tf:
-                    norm = tf[w] = self.k1 * (1 - self.b + self.b*length/self.avg_len)
+                    norm = tf[w] + self.k1 * (1 - self.b + self.b*length/self.avg_len)
                     s += self.idf[w] * tf[w] * (self.k1 + 1) / norm
             scores.append((round(s, 3), c))
 

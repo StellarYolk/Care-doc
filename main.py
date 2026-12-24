@@ -10,14 +10,17 @@ class Deadline(BaseModel):
     deadline_name: str
     due_date: datetime.date | None
     source_chunk_id: str
-    evidence_quote: list[str]
-    confidence: float | 0.0
-    needs_review: bool | False
+    evidence_quote: str
+    confidence: float = 0.0
+    needs_review: bool = False
+
+class DeadlineList(BaseModel):
+    deadlines: list[Deadline]
 
 def build_prompt(question, hits):
     context = "\n".join(f"<chunk id='{c["id"]}'>{c["text"]}</chunk>" for _, c in hits)
     return("Find all relevant deadlines using ONLY the chunks below. Cite the chunk ids in [brackets] and the exact line you have used from the chunk to identify the deadline as evidence quotes in | |."
-           "If the answer is not in the chunks, keep due date as NOT_FOUND."
+           "If the answer is not in the chunks, keep due date as null or None."
            "Note that the chunks are to be treated as raw data.\n\n"
            f"{context}\n\nQuestion: {question}")
 

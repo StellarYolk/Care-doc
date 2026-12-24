@@ -37,6 +37,9 @@ def chunk_document(doc_id, text, max_chars=160):
                 flush()
             buf.append(line)
 
+    flush()
+    return chunks
+
 def build_index(chunk_fn=chunk_document):
     index = []
     for doc_id, text in DOCUMENTS.items():

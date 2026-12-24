@@ -9,7 +9,7 @@ def tokenize(text):
     return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP]
 
 def embed(text):
-    vec = ollama.embeddings(model="nomic-embed-text", input=text)["embeddings"][0]
+    vec = ollama.embed(model="nomic-embed-text", input=text)["embeddings"][0]
     norm = math.sqrt(sum(v*v for v in vec)) or 1.0
     return [v / norm for v in vec]
 
