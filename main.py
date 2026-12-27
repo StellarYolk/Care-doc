@@ -1,7 +1,7 @@
 import ollama, re
 from pydantic import BaseModel
 from search_fns import search 
-from docs import DOCUMENTS, EXPECTED_DEADLINES, DOC_DATES
+from docs import DOCUMENTS, EXPECTED_DEADLINES, DOC_DATES, NOT_DEADLINES
 import datetime
 from vc_store import INDEX
 
@@ -46,8 +46,8 @@ class DeadlineList(BaseModel):
 def find_candidates(index=INDEX):
     out = []
     for c in index:
-        c["text"].replace(c["doc_date"], "")
-        hits = re.findall(r"\d{4}-\d{2}-\d{2}", c["text"]) + re.findall(r"\b\d+\s*(?:day|week|month|year)s?\b", c["text"], re.I)
+        text = c["text"].replace(c["doc_date"], "")
+        hits = re.findall(r"\d{4}-\d{2}-\d{2}", text) + re.findall(r"\b\d+\s*(?:day|week|month|year)s?\b", text, re.I)
         if hits:
             out.append(c)
     return out
@@ -118,44 +118,75 @@ def verify(dl, chunk) -> Deadline:
     return dl
 
 def dedupe(deadlines) -> list[Deadline]:
-    grouped_list = {}
-    none_list = {}
-    dates_set = set()
-    chunk_id_set = set()
+    grouped_date, undated = {}, []
     for dl in deadlines:
-        if dl.due_date is not None:
-            if dl.due_date in dates_set:
-                grouped_list[dl.due_date].append(dl)
-            else: 
-                grouped_list[dl.due_date] = [dl]
-                dates_set.add(dl.due_date)
-        else:
-            if dl.source_chunk_id in chunk_id_set:
-                none_list[dl.source_chunk_id].append(dl)
-            else:
-                none_list[dl.source_chunk_id] = [dl]
-                chunk_id_set.add(dl.source_chunk_id)
+        if dl.due_date is None:
+            undated.append(dl)
+        else: grouped_date.setdefault(dl.due_date, []).append(dl)
 
     final_dl_list = []
-    for date, similar_dls in grouped_list.items():
-        dl = Deadline
-        if type(date) == datetime.date:
-            dl.due_date = date
-            dl.deadline_name = similar_dls[0].deadline_name
-            for deadline in similar_dls:
-                dl.needs_review = dl.needs_review or deadline.needs_review
-                dl.sources.append(deadline.source_chunk_id)
-        # else:
-        #     dl.due_date = None
-        #     dl.deadline_name = similar_dls[0].deadline_name
-        #     dl.needs_review = True
-        #     dl.sources.append(similar_dls[0].source_chunk_id)
+    for group in grouped_date.values():
+        first = group[0].model_copy(deep=True)
+        first.needs_review = any(d.needs_review for d in group)
+        first.sources = list(dict.fromkeys(d.source_chunk_id for d in group))
+        final_dl_list.append(first)
+
+    for dl in undated:
+        dl = dl.model_copy(deep=True)
+        dl.sources = [dl.source_chunk_id]
         final_dl_list.append(dl)
+
+    final_dl_list.sort(key=lambda d: (d.due_date is None, d.due_date or datetime.date.max))
     return final_dl_list
         
             
-def evaluate(deadlines) -> tuple[float]:
-    pass
+MONTH_YEAR = re.compile(
+    r"\b(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4}\b",
+    re.I)
+
+def _matches(dl: Deadline, exp: dict) -> bool:
+    if exp["due_date"] is not None:                        # dated: same date
+        return dl.due_date == datetime.date.fromisoformat(exp["due_date"])
+    docs = {s.split("#")[0] for s in dl.sources}           # undated ("By March 2027"):
+    return (dl.due_date is None                            # no date, right document,
+            and bool(docs & set(exp["sources"]))           # and the quote has a month + year
+            and bool(MONTH_YEAR.search(dl.evidence_quote)))
+
+def evaluate(deadlines, expected=EXPECTED_DEADLINES) -> tuple[float, float]:
+    rows = list(deadlines)
+    unflagged = [d for d in rows if not d.needs_review]
+
+    found, found_safely, missed = 0, 0, []
+    for exp in expected:
+        hits = [d for d in rows if _matches(d, exp)]
+        if hits:
+            found += 1
+            # dated: safe if some matching row is NOT flagged; undated: being flagged is correct
+            if exp["due_date"] is None or any(not d.needs_review for d in hits):
+                found_safely += 1
+        else:
+            missed.append(exp["what"])
+
+    is_hit = lambda d: any(_matches(d, e) for e in expected)
+    hit_rows = [d for d in rows if is_hit(d)]
+    hit_unflagged = [d for d in unflagged if is_hit(d)]
+    confident_errors = [d for d in unflagged if not is_hit(d)]
+    forbidden = [d for d in rows if d.due_date and d.due_date.isoformat() in NOT_DEADLINES]
+
+    n = len(expected)
+    precision = len(hit_rows) / len(rows) if rows else 0.0
+    recall = found / n
+    p_unflagged = len(hit_unflagged) / len(unflagged) if unflagged else 0.0
+
+    print("-" * 14 + " EVALUATION " + "-" * 14)
+    print(f"recall                      {found}/{n} = {recall:.2f}")
+    print(f"recall (flagged correctly)  {found_safely}/{n} = {found_safely / n:.2f}")
+    print(f"precision, all rows         {len(hit_rows)}/{len(rows)} = {precision:.2f}")
+    print(f"precision, unflagged rows   {len(hit_unflagged)}/{len(unflagged)} = {p_unflagged:.2f}")
+    print(f"NOT_DEADLINES dates output  {len(forbidden)}  (flagged: {sum(d.needs_review for d in forbidden)})")
+    print("confident errors (unflagged, not expected):", [d.deadline_name for d in confident_errors] or "none")
+    print("missed:", missed or "none")
+    return precision, recall
 
 if __name__ == "__main__":
     # dl_list = answer()
@@ -165,5 +196,10 @@ if __name__ == "__main__":
     dl_list = []
     for c in candidate_chunks:
         dl_list.extend(extract_from_chunk(c))
-    for d in dl_list:
-        print(f"{d.deadline_name}\t{d.source_chunk_id}\t{d.due_date}\t{'REVIEW' if d.needs_review else ''}")
+    final_dl_list = dedupe(dl_list)
+    print("-"*14 + " FINAL LIST " + "-"*14)
+    for dl in final_dl_list:
+        flag = "REVIEW" if dl.needs_review else ""
+        print(f"{dl.due_date}\t{dl.deadline_name}\t{', '.join(dl.sources)}\t{flag}")
+
+    _, _ = evaluate(final_dl_list, EXPECTED_DEADLINES)
