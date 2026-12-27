@@ -80,7 +80,7 @@ def extract_from_chunk(chunk) -> list[Deadline]:
 
     for dl in dl_list:
         dl.source_chunk_id = chunk['id']
-        dl.due_date = resolve_date(dl, chunk["doc_date"])
+        dl.due_date = resolve_date(dl, chunk["doc_date"], chunk['text'])
         verify(dl, chunk)
         if dl.due_date is None:
             dl.needs_review = True
@@ -88,11 +88,14 @@ def extract_from_chunk(chunk) -> list[Deadline]:
     return dl_list
 
 
-def resolve_date(dl: Deadline, doc_date) -> datetime.date | None:
-    if dl.no_of_days is None:
+def resolve_date(dl: Deadline, doc_date, chunk_text) -> datetime.date | None:
+    if dl.due_date is not None and dl.due_date.isoformat() in chunk_text:
         return dl.due_date
-    anchor = doc_date if isinstance(doc_date, datetime.date) else datetime.date.fromisoformat(doc_date)
-    return anchor + datetime.timedelta(days=dl.no_of_days)
+    if dl.no_of_days is not None:
+        anchor = doc_date if isinstance(doc_date, datetime.date) \
+                    else datetime.date.fromisoformat(doc_date)
+        return anchor + datetime.timedelta(days=dl.no_of_days)
+    return dl.due_date
 
 def verify(dl, chunk) -> Deadline:
     text = chunk['text']
@@ -103,7 +106,8 @@ def verify(dl, chunk) -> Deadline:
         dl.needs_review = True
 
     if dl.no_of_days is not None:
-        nums = [int(n) for n in re.findall(r"\d+", dl.evidence_quote)]
+        quote = re.sub(r"\d{4}-\d{2}-\d{2}", "", dl.evidence_quote)
+        nums = [int(n) for n in re.findall(r"\d+", quote)]
         if not any(dl.no_of_days in (n, 7*n, 30*n) for n in nums):
             dl.needs_review = True
     if dl.due_date is None or dl.due_date.isoformat() == chunk["doc_date"]:
