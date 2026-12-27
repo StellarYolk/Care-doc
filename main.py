@@ -15,6 +15,7 @@ class Deadline(BaseModel):
     no_of_days: int | None = None
     needs_review: bool = False
     source_chunk_id: str = ""
+    sources: list[str] = []
 
 class DeadlineList(BaseModel):
     deadlines: list[Deadline]
@@ -45,6 +46,7 @@ class DeadlineList(BaseModel):
 def find_candidates(index=INDEX):
     out = []
     for c in index:
+        c["text"].replace(c["doc_date"], "")
         hits = re.findall(r"\d{4}-\d{2}-\d{2}", c["text"]) + re.findall(r"\b\d+\s*(?:day|week|month|year)s?\b", c["text"], re.I)
         if hits:
             out.append(c)
@@ -116,8 +118,42 @@ def verify(dl, chunk) -> Deadline:
     return dl
 
 def dedupe(deadlines) -> list[Deadline]:
-    pass
+    grouped_list = {}
+    none_list = {}
+    dates_set = set()
+    chunk_id_set = set()
+    for dl in deadlines:
+        if dl.due_date is not None:
+            if dl.due_date in dates_set:
+                grouped_list[dl.due_date].append(dl)
+            else: 
+                grouped_list[dl.due_date] = [dl]
+                dates_set.add(dl.due_date)
+        else:
+            if dl.source_chunk_id in chunk_id_set:
+                none_list[dl.source_chunk_id].append(dl)
+            else:
+                none_list[dl.source_chunk_id] = [dl]
+                chunk_id_set.add(dl.source_chunk_id)
 
+    final_dl_list = []
+    for date, similar_dls in grouped_list.items():
+        dl = Deadline
+        if type(date) == datetime.date:
+            dl.due_date = date
+            dl.deadline_name = similar_dls[0].deadline_name
+            for deadline in similar_dls:
+                dl.needs_review = dl.needs_review or deadline.needs_review
+                dl.sources.append(deadline.source_chunk_id)
+        # else:
+        #     dl.due_date = None
+        #     dl.deadline_name = similar_dls[0].deadline_name
+        #     dl.needs_review = True
+        #     dl.sources.append(similar_dls[0].source_chunk_id)
+        final_dl_list.append(dl)
+    return final_dl_list
+        
+            
 def evaluate(deadlines) -> tuple[float]:
     pass
 
